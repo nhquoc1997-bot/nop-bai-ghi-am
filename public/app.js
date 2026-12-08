@@ -10,7 +10,7 @@ const TYPE = {
   qa: { ico: '💬', label: 'Trả lời câu hỏi', desc: 'Trả lời bằng ghi âm, viết, hoặc gửi file' },
   taboo: { ico: '🚫', label: 'Mô tả từ Taboo', desc: 'Mô tả từ mà không dùng các từ cấm' },
 };
-const S = { boot: null, d: null, view: 'list', tid: null, tab: 'subs', f: { cls: '', task: '', st: 'todo' }, marks: {}, sel: new Set(), edit: null, openCls: '' };
+const S = { boot: null, d: null, view: 'list', tid: null, tab: 'subs', f: { cls: '', task: '', st: 'todo' }, marks: {}, sel: new Set(), edit: null, openCls: '', pending: {}, bulk: null };
 
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), ms); }
 async function api(a, data = {}) {
@@ -61,6 +61,15 @@ function recHTML(attrs, label = '🎙 Ghi âm', allowFile = true) {
   </div>`;
 }
 function recShow(el, which) { ['idle', 'live', 'done'].forEach((w) => ($('.r-' + w, el).hidden = w !== which)); }
+// Recordings not yet sent survive page re-renders (e.g. after sending another question).
+const recKey = (el) => (el.dataset.kind === 'fb' ? 'fb.' + el.dataset.id : el.dataset.tid + '.' + el.dataset.part);
+function recKeep(el) { S.pending[recKey(el)] = { blob: el._blob, dur: el._dur, up: el._up, url: $('audio', el).src }; }
+function recRestoreAll() {
+  $$('.rec').forEach((el) => {
+    const p = S.pending[recKey(el)]; if (!p || REC.mr) return;
+    Object.assign(el, { _blob: p.blob, _dur: p.dur, _up: p.up }); $('audio', el).src = p.url; recShow(el, 'done');
+  });
+}
 async function recStart(el) {
   if (REC.mr) return toast('Đang ghi một chỗ khác, dừng trước đã nhé');
   const mime = pickMime();
@@ -77,7 +86,8 @@ async function recStart(el) {
     REC.dur = (Date.now() - REC.t0) / 1000;
     el._blob = REC.blob; el._dur = REC.dur; el._up = false;
     const au = $('audio', el); au.src = URL.createObjectURL(REC.blob);
-    recShow(el, 'done'); REC.mr = null; clearInterval(REC.timer);
+    recShow(el, 'done'); REC.mr = null; clearInterval(REC.timer); recKeep(el);
+    if (!el.isConnected) recRestoreAll();
   };
   mr.start(1000);
   recShow(el, 'live');
@@ -97,7 +107,7 @@ function recFile(el, f) {
   if (f.size > 4 * 1024 * 1024) return toast('File lớn hơn 4MB. Bạn ghi âm trực tiếp trên trang này sẽ nhẹ hơn nhé.', 5000);
   el._blob = new Blob([f], { type: fileMime(f) }); el._dur = 0; el._up = true;
   $('audio', el).src = URL.createObjectURL(el._blob);
-  recShow(el, 'done');
+  recShow(el, 'done'); recKeep(el);
 }
 async function recSend(el) {
   const blob = el._blob; if (!blob) return;
@@ -108,6 +118,7 @@ async function recSend(el) {
     const r = await fetch('/api/upload?' + new URLSearchParams(qs), { method: 'POST', headers: { 'Content-Type': blob.type || 'audio/webm' }, body: blob, credentials: 'same-origin' });
     const j = await r.json().catch(() => ({ error: r.status === 413 ? 'File quá lớn' : 'Mạng có vấn đề' }));
     if (!r.ok || j.error) throw new Error(j.error || 'Lỗi ' + r.status);
+    delete S.pending[recKey(el)];
     toast(d.kind === 'fb' ? '✅ Đã gửi nhận xét bằng giọng nói' : '✅ Đã nộp bài! Giỏi lắm 🎉');
     await reload();
   } catch (e) { toast('⚠️ ' + e.message, 5000); btn.disabled = false; btn.textContent = '📤 Gửi lại'; }
@@ -188,6 +199,64 @@ function subBlock(t, s) {
       ${s.fbAid ? `<div class="small muted" style="margin-top:6px">Lời thầy:</div><audio controls preload="none" src="${audioUrl(s.fbAid)}"></audio>` : ''}</div>` : '<div class="muted small" style="margin-top:6px">⏳ Đang chờ thầy chấm</div>';
   return `<div class="sub"><div class="row sp small"><b>Bài bạn đã nộp</b><span class="muted">${ago(s.at)}${s.dur ? ' · ' + mmss(s.dur) : ''}</span></div>${body}</div>${fb}`;
 }
+/* ---- Gửi nhiều file cùng lúc ---- */
+const natCmp = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+function bulkHTML(t) {
+  const ps = partsOf(t); if (ps.length < 2) return '';
+  const b = S.bulk && S.bulk.tid === t.id ? S.bulk : null;
+  const opt = (sel) => `<option value="-1" ${sel === -1 ? 'selected' : ''}>— Không gửi —</option>` + ps.map((p) => `<option value="${p}" ${sel === p ? 'selected' : ''}>${esc(partName(t, p))}</option>`).join('');
+  const rows = b ? b.items.map((it, i) => `<div class="bitem ${it.st}"><div class="row"><div class="grow small"><b>${esc(it.name)}</b> <span class="muted">· ${kb(it.size)}</span>
+      ${it.err ? `<div class="bad-t">⚠️ ${esc(it.err)}</div>` : it.st === 'sent' ? '<div class="ok-t">✅ Đã gửi</div>' : it.st === 'sending' ? '<div class="muted">Đang gửi…</div>' : ''}</div>
+      ${it.st === 'sent' ? '' : `<select data-act="bulk-part" data-i="${i}" style="width:auto;max-width:170px" ${b.busy ? 'disabled' : ''}>${opt(it.part)}</select>`}</div>
+      ${it.st === 'sent' ? '' : `<audio controls preload="none" src="${it.url}"></audio>`}</div>`).join('') : '';
+  const todo = b ? b.items.filter((it) => it.st !== 'sent' && it.part >= 0).length : 0;
+  return `<div class="card bulk"><b>📎 Gửi nhiều file cùng lúc</b>
+    <div class="small muted" style="margin-top:4px">Chọn nhiều file ghi âm một lần. File được xếp theo tên: file đầu tiên vào ${esc(partName(t, ps[0]))}, file thứ hai vào ${esc(partName(t, ps[1]))}… Bạn có thể đổi câu trước khi gửi.</div>
+    <div class="row" style="margin-top:10px"><label class="btn sm ${b && b.busy ? 'disabled' : ''}">📂 Chọn file<input type="file" multiple accept="audio/*,.m4a,.mp3,.aac,.wav,.ogg,.opus,.amr" data-act="bulk-file" hidden></label>
+      ${b ? `<span class="grow"></span><button class="link small" data-act="bulk-clear" ${b.busy ? 'disabled' : ''}>Huỷ</button>` : ''}</div>
+    ${rows}
+    ${b && todo ? `<button class="btn ok block" style="margin-top:10px" data-act="bulk-send" ${b.busy ? 'disabled' : ''}>${b.busy ? `Đang gửi ${b.done}/${b.total}…` : `📤 Gửi ${todo} file`}</button>` : ''}</div>`;
+}
+function bulkPick(files) {
+  const t = S.d.tasks.find((x) => x.id === S.tid); if (!t || !files.length) return;
+  const ps = partsOf(t);
+  (S.bulk && S.bulk.items || []).forEach((it) => URL.revokeObjectURL(it.url));
+  const items = [...files].sort((a, b) => natCmp(a.name, b.name)).map((f, i) => {
+    const big = f.size > 4 * 1024 * 1024;
+    const blob = new Blob([f], { type: fileMime(f) });
+    return { name: f.name, size: f.size, blob, url: URL.createObjectURL(blob), st: big ? 'err' : 'new',
+      err: big ? 'File lớn hơn 4MB, không gửi được' : '', part: big ? -1 : (ps[i] ?? -1) };
+  });
+  // if a big file took a slot, re-assign remaining ones in order
+  let k = 0; items.forEach((it) => { if (it.st !== 'err') it.part = ps[k++] ?? -1; });
+  S.bulk = { tid: t.id, items, busy: false, done: 0, total: 0 };
+  if (files.length > ps.length) toast(`Bài có ${ps.length} câu nên ${files.length - ps.length} file cuối sẽ không gửi. Bạn chọn câu lại nếu cần.`, 5000);
+  studentHome();
+}
+async function bulkSend() {
+  const b = S.bulk; if (!b || b.busy) return;
+  const list = b.items.filter((it) => it.st !== 'sent' && it.part >= 0);
+  const seen = new Set();
+  for (const it of list) { if (seen.has(it.part)) { const t = S.d.tasks.find((x) => x.id === b.tid); return toast(`Có 2 file cùng chọn ${partName(t, it.part)}. Bạn đổi lại nhé.`, 5000); } seen.add(it.part); }
+  Object.assign(b, { busy: true, done: 0, total: list.length }); studentHome();
+  for (const it of list) {
+    it.st = 'sending'; it.err = ''; studentHome();
+    try {
+      const qs = { kind: 'sub', tid: b.tid, part: it.part, dur: 0, up: '1' };
+      const r = await fetch('/api/upload?' + new URLSearchParams(qs), { method: 'POST', headers: { 'Content-Type': it.blob.type || 'audio/mpeg' }, body: it.blob, credentials: 'same-origin' });
+      const j = await r.json().catch(() => ({ error: r.status === 413 ? 'File quá lớn' : 'Mạng có vấn đề' }));
+      if (!r.ok || j.error) throw new Error(j.error || 'Lỗi ' + r.status);
+      it.st = 'sent'; URL.revokeObjectURL(it.url); delete S.pending[b.tid + '.' + it.part];
+    } catch (e) { it.st = 'err'; it.err = e.message + ' – bấm Gửi để thử lại'; }
+    b.done++;
+  }
+  b.busy = false;
+  const fail = list.filter((it) => it.st === 'err').length;
+  if (!fail) { toast(`✅ Đã nộp ${list.length} file! Giỏi lắm 🎉`); S.bulk = null; }
+  else toast(`Đã gửi ${list.length - fail}/${list.length} file. ${fail} file lỗi, bạn bấm Gửi lại nhé.`, 6000);
+  try { S.d = await api('sdata'); } catch {}
+  studentHome();
+}
 function studentTask() {
   const d = S.d; const t = d.tasks.find((x) => x.id === S.tid);
   if (!t) { S.view = 'list'; return studentHome(); }
@@ -213,7 +282,8 @@ function studentTask() {
   APP.innerHTML = sHeader(d) + `<div class="wrap narrow"><button class="link" data-act="s-tab" data-v="list">← Danh sách bài</button>
     <div class="row" style="margin:10px 0"><div class="ico ${t.type}">${TYPE[t.type].ico}</div><div><h1 style="margin:0">${esc(t.title)}</h1><div class="muted small">${TYPE[t.type].label}${t.due ? ' · hạn ' + esc(t.due.split('-').reverse().join('/')) : ''}</div></div></div>
     ${t.type === 'taboo' ? '<div class="notice small">🎯 Mô tả từ bằng tiếng Anh để người nghe đoán được, <b>không được nói chính từ đó</b> và các từ bị gạch.</div>' : ''}
-    ${t.note ? `<div class="card" style="white-space:pre-wrap">${esc(t.note)}</div>` : ''}${parts}</div>`;
+    ${t.note ? `<div class="card" style="white-space:pre-wrap">${esc(t.note)}</div>` : ''}${bulkHTML(t)}${parts}</div>`;
+  recRestoreAll();
   if (d.subs.some((s) => s.tid === t.id && s.reviewed && !s.fbSeen)) api('sseen').catch(() => {});
 }
 function studentStreak() {
@@ -258,7 +328,7 @@ function teacherShell(body) {
 }
 function teacherView() {
   const fn = { subs: tSubs, tasks: tTasks, classes: tClasses, streak: tStreak, settings: tSettings }[S.tab] || tSubs;
-  teacherShell(fn());
+  teacherShell(fn()); recRestoreAll();
 }
 
 function tClasses() {
@@ -432,9 +502,11 @@ const ACT = {
     const p = +el.dataset.part; const text = $('#ans-' + p).value;
     el.disabled = true; try { await api('sanswer', { tid: S.tid, part: p, text }); toast('✅ Đã gửi câu trả lời!'); await reload(); } finally { el.disabled = false; }
   },
+  'bulk-send'() { return bulkSend(); },
+  'bulk-clear'() { (S.bulk && S.bulk.items || []).forEach((it) => URL.revokeObjectURL(it.url)); S.bulk = null; studentHome(); },
   'rec-start'(el) { recStart(el.closest('.rec')); },
   'rec-stop'() { recStop(); },
-  'rec-redo'(el) { const r = el.closest('.rec'); r._blob = null; recShow(r, 'idle'); },
+  'rec-redo'(el) { const r = el.closest('.rec'); r._blob = null; delete S.pending[recKey(r)]; recShow(r, 'idle'); },
   'rec-send'(el) { recSend(el.closest('.rec')); },
   async tsetup() {
     const a = $('#tpw').value, b = $('#tpw2').value; if (a !== b) throw new Error('Hai mật khẩu không giống nhau');
@@ -516,13 +588,15 @@ document.addEventListener('click', (ev) => {
     return;
   }
   const el = ev.target.closest('[data-act]'); if (!el) return;
-  const a = el.dataset.act; if (a === 'filter' || a === 'rec-file' || a === 'sel') return;
+  const a = el.dataset.act; if (a === 'filter' || a === 'rec-file' || a === 'sel' || a === 'bulk-file' || a === 'bulk-part') return;
   if (el.tagName === 'LABEL' || ev.target.tagName === 'INPUT') return;
   if (ACT[a]) { ev.preventDefault(); run(ACT[a])(el); }
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target; const a = el.dataset && el.dataset.act;
   if (a === 'rec-file') recFile(el.closest('.rec'), el.files[0]);
+  else if (a === 'bulk-file') { bulkPick(el.files); el.value = ''; }
+  else if (a === 'bulk-part' && S.bulk) { S.bulk.items[+el.dataset.i].part = +el.value; studentHome(); }
   else if (a === 'filter') { S.f = { cls: $('#fcls').value, task: $('#ftask').value, st: $('#fst').value }; S.sel.clear(); teacherView(); }
   else if (a === 'sel') run(ACT.sel)(el);
 });

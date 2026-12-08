@@ -1,4 +1,5 @@
 :root{--bg:#f4f6fa;--card:#fff;--ink:#1d2433;--muted:#6b7385;--line:#e3e7ef;--pri:#2f5bd8;--pri2:#e8eeff;--ok:#1f9d55;--ok2:#e3f6ea;--warn:#d97706;--warn2:#fff3dd;--bad:#d93636;--bad2:#fde8e8;--r:14px}
+[hidden]{display:none!important}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -75,3 +76,8 @@ table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:8px 6px;b
 .fixbox{margin-top:10px;padding:10px;border:1px dashed #9bb7e8;border-radius:10px;background:#f7faff}
 .item.graded{cursor:default;align-items:flex-start}
 .item.graded .btn{white-space:nowrap;text-decoration:none}
+.bulk{border:1px dashed #9bb7e8;background:#f7faff}
+.bitem{border-top:1px solid var(--line);padding:8px 0;margin-top:8px}
+.bitem.sent{opacity:.7}
+.bad-t{color:var(--bad)}.ok-t{color:var(--ok)}
+label.btn.disabled{opacity:.5;pointer-events:none}
